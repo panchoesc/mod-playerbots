@@ -12,6 +12,7 @@
 #include "CharacterPackets.h"
 #include "Common.h"
 #include "Containers.h"
+#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
 #include "Group.h"
@@ -1928,7 +1929,7 @@ void PlayerbotMgr::HandleSetSecurityKeyCommand(Player* player, std::string const
 
 void PlayerbotMgr::HandleLinkAccountCommand(Player* player, std::string const& accountName, std::string const& key)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
+    PreparedQueryResult result = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_ID_BY_NAME, accountName));
     if (!result)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");
@@ -1997,7 +1998,7 @@ void PlayerbotMgr::HandleViewLinkedAccountsCommand(Player* player)
         Field* fields = result->Fetch();
         uint32 linkedAccountId = fields[0].Get<uint32>();
 
-        QueryResult accountResult = LoginDatabase.Query("SELECT username FROM account WHERE id = {}", linkedAccountId);
+        PreparedQueryResult accountResult = LoginDatabase.Query(LoginStatement(LOGIN_GET_USERNAME_BY_ID, linkedAccountId));
         if (accountResult)
         {
             Field* accountFields = accountResult->Fetch();
@@ -2013,7 +2014,7 @@ void PlayerbotMgr::HandleViewLinkedAccountsCommand(Player* player)
 
 void PlayerbotMgr::HandleUnlinkAccountCommand(Player* player, std::string const& accountName)
 {
-    QueryResult result = LoginDatabase.Query("SELECT id FROM account WHERE username = '{}'", accountName);
+    PreparedQueryResult result = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_ID_BY_NAME, accountName));
     if (!result)
     {
         ChatHandler(player->GetSession()).PSendSysMessage("Account not found.");

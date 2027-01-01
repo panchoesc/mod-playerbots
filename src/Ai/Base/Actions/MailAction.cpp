@@ -5,6 +5,7 @@
  */
 
 #include "MailAction.h"
+#include "BotTransfer.h"
 #include "ChatHelper.h"
 #include "Event.h"
 #include "Mail.h"
@@ -80,6 +81,15 @@ class TakeMailProcessor : public MailProcessor
 public:
     bool Process(uint32 /*index*/, Mail* mail, PlayerbotAI* botAI) override
     {
+        return BotTransfer::Queue(botAI->GetBot(), [id = mail->messageID](Player* player, PlayerbotAI* ai)
+        {
+            Mail* message = player->GetMail(id);
+            return message && message->state != MAIL_STATE_DELETED && instance.Take(message, ai);
+        });
+    }
+
+    bool Take(Mail* mail, PlayerbotAI* botAI)
+    {
         Player* bot = botAI->GetBot();
         if (!CheckBagSpace(bot))
         {
@@ -92,13 +102,16 @@ public:
         {
             std::ostringstream out;
             out << mail->subject << ", |cffffff00" << ChatHelper::formatMoney(mail->money) << "|cff00ff00 processed";
-            botAI->TellMaster(out.str());
-
             WorldPacket packet;
             packet << mailbox;
             packet << mail->messageID;
             bot->GetSession()->HandleMailTakeMoney(packet);
-            RemoveMail(bot, mail->messageID, mailbox);
+            if (bot->GetSession()->NeedsTransferReload() || mail->money)
+                return false;
+
+            botAI->TellMaster(out.str());
+            if (mail->items.empty())
+                RemoveMail(bot, mail->messageID, mailbox);
         }
         else if (!mail->items.empty())
         {
@@ -115,15 +128,21 @@ public:
                 packet << *i;
 
                 Item* item = bot->GetMItem(*i);
+                if (!item)
+                    return false;
 
                 std::ostringstream out;
                 out << mail->subject << ", " << ChatHelper::FormatItem(item->GetTemplate()) << "|cff00ff00 processed";
 
                 bot->GetSession()->HandleMailTakeItem(packet);
+                if (bot->GetSession()->NeedsTransferReload() || bot->GetMItem(*i))
+                    return false;
+
                 botAI->TellMaster(out.str());
             }
 
-            RemoveMail(bot, mail->messageID, mailbox);
+            if (mail->items.empty() && !mail->money)
+                RemoveMail(bot, mail->messageID, mailbox);
         }
 
         return true;

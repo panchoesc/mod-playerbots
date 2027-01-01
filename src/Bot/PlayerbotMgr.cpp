@@ -286,9 +286,16 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
 
 void PlayerbotHolder::UpdateSessions()
 {
+    std::vector<ObjectGuid> reload;
     for (PlayerBotMap::const_iterator itr = GetPlayerBotsBegin(); itr != GetPlayerBotsEnd(); ++itr)
     {
         Player* const bot = itr->second;
+        if (bot->GetSession()->NeedsTransferReload())
+        {
+            reload.push_back(bot->GetGUID());
+            continue;
+        }
+
         // Nothing else drives a headless session's async query, transaction and holder callbacks
         bot->GetSession()->ProcessQueryCallbacks();
         if (bot->IsBeingTeleported())
@@ -304,6 +311,10 @@ void PlayerbotHolder::UpdateSessions()
             HandleBotPackets(bot->GetSession());
         }
     }
+
+    // Logout removes entries from the map, so do it after iteration.
+    for (ObjectGuid guid : reload)
+        LogoutPlayerBot(guid);
 }
 
 void PlayerbotHolder::HandleBotPackets(WorldSession* session)
@@ -318,6 +329,8 @@ void PlayerbotHolder::HandleBotPackets(WorldSession* session)
             continue;
         }
         opHandle->Call(session, *packet);
+        if (session->NeedsTransferReload())
+            break;
     }
 }
 

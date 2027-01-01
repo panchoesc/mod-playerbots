@@ -15,6 +15,7 @@
 #include "Common.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
+#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
 #include "FleeManager.h"
@@ -552,9 +553,7 @@ void RandomPlayerbotMgr::AssignAccountTypes()
 
     // First, get ALL randombot accounts from the database
     std::vector<uint32> allRandomBotAccounts;
-    QueryResult allAccounts = LoginDatabase.Query(
-        "SELECT id FROM account WHERE username LIKE '{}%%' ORDER BY id",
-        sPlayerbotAIConfig.RandomBotAccountPrefix.c_str());
+    PreparedQueryResult allAccounts = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX_ORDERED, sPlayerbotAIConfig.RandomBotAccountPrefix));
 
     if (allAccounts)
     {

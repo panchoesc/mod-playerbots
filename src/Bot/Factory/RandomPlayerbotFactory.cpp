@@ -12,6 +12,7 @@
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "LocaleColumns.h"
 #include "Log.h"
@@ -510,8 +511,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         // never needs a cross-database subquery (the login database may live on
         // a different server than the character database)
         std::vector<uint32> botAccounts;
-        QueryResult accountResult = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%' ORDER BY id",
-            sPlayerbotAIConfig.RandomBotAccountPrefix.c_str());
+        PreparedQueryResult accountResult = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX_ORDERED, sPlayerbotAIConfig.RandomBotAccountPrefix));
         if (accountResult)
         {
             do
@@ -608,8 +608,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
 
         // Finally, delete the bot accounts themselves
         LOG_INFO("playerbots", "Deleting random bot accounts...");
-        QueryResult results = LoginDatabase.Query("SELECT id FROM account WHERE username LIKE '{}%%'",
-                                             sPlayerbotAIConfig.RandomBotAccountPrefix.c_str());
+        PreparedQueryResult results = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX, sPlayerbotAIConfig.RandomBotAccountPrefix));
         int32 deletion_count = 0;
         if (results)
         {
@@ -625,7 +624,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         uint32 timer = getMSTime();
 
         // After ALL deletions, make sure data is commited to DB
-        LoginDatabase.Execute("COMMIT");
+        LoginMaintenance(LoginAction::Commit);
         CharacterDatabase.Execute("COMMIT");
 
         // Wait for all pending database operations to complete
@@ -636,7 +635,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         std::this_thread::sleep_for(std::chrono::milliseconds(100));    // Extra 100ms fixed delay for safety.
 
         // Flush tables to ensure all data in memory are written to disk
-        LoginDatabase.Execute("FLUSH TABLES");
+        LoginMaintenance(LoginAction::FlushTables);
         CharacterDatabase.Execute("FLUSH TABLES");
         PlayerbotsDatabase.DirectExecute("FLUSH TABLES");
 

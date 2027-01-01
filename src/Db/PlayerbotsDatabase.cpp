@@ -6,14 +6,11 @@
 
 #include "PlayerbotsDatabase.h"
 
-#include "MySQLPreparedStatement.h"
-
 PlayerbotsDatabasePool PlayerbotsDatabase;
 
 void PlayerbotsDatabaseConnection::DoPrepareStatements()
 {
-    if (!m_reconnecting)
-        m_stmts.resize(MAX_PLAYERBOTS_STATEMENTS);
+    m_stmts.resize(MAX_PLAYERBOTS_STATEMENTS);
 
     PrepareStatement(PLAYERBOTS_SEL_CUSTOM_STRATEGY_BY_OWNER, "SELECT DISTINCT name FROM playerbots_custom_strategy WHERE owner = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_CUSTOM_STRATEGY_BY_OWNER_AND_NAME, "SELECT idx, action_line FROM playerbots_custom_strategy WHERE owner = ? AND name = ? ORDER BY idx", CONNECTION_SYNCH);

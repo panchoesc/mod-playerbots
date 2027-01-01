@@ -14,7 +14,7 @@
 #include "DBUpdater.h"
 #include "DatabaseEnv.h"
 #include "PlayerbotsDatabase.h"
-#include <mysqld_error.h>
+#include "DatabaseEngine.h"
 #include "AllMapScript.h"
 #include "GatherNodeMgr.h"
 #include "GlobalScript.h"
@@ -49,14 +49,18 @@ public:
 
         uint8 const workerThreads = sConfigMgr->GetOption<uint8>("PlayerbotsDatabase.WorkerThreads", 1);
         uint8 const synchThreads = sConfigMgr->GetOption<uint8>("PlayerbotsDatabase.SynchThreads", 2);
-        PlayerbotsDatabase.SetConnectionInfo(dbString, workerThreads, synchThreads);
+        auto const engine = sConfigMgr->GetOption<std::string>("PlayerbotsDatabase.Engine", "mysql", false);
+        if (!DatabaseEngine::Validate("Playerbots", engine))
+            return false;
+
+        PlayerbotsDatabase.SetConnectionInfo(dbString, workerThreads, synchThreads, engine);
 
         bool const updatesEnabled = sConfigMgr->GetOption<bool>("Playerbots.Updates.EnableDatabases", true);
         if (updatesEnabled && !DBUpdaterUtil::CheckExecutable())
             return false;
 
         uint32 error = PlayerbotsDatabase.Open();
-        if (error == ER_BAD_DB_ERROR && updatesEnabled)
+        if (DatabaseEngine::MissingDatabase(error) && updatesEnabled)
         {
             // Database missing: create it through the mysql CLI and connect again
             if (!ModuleDBUpdater::Create(PlayerbotsDatabase))

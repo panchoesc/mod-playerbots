@@ -2562,6 +2562,10 @@ Playerbots.EnableICCBuffs = 1
 
 PlayerbotsDatabaseInfo = "127.0.0.1;3306;acore;acore;acore_playerbots"
 
+# Database engine for each pool. The server rejects unsupported values at startup.
+# Default: mysql
+PlayerbotsDatabase.Engine = "mysql"
+
 #    PlayerbotsDatabase.WorkerThreads
 #        Description: The amount of worker threads spawned to handle asynchronous (delayed) MySQL
 #                     statements. Each worker thread is mirrored with its own connection to the

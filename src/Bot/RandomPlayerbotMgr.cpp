@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-#include "CharacterQueries.h"
+#include "PlayerbotQueries.h"
 #include "RandomPlayerbotMgr.h"
 #include "PlayerbotsDatabase.h"
 #include "AiFactory.h"
@@ -16,7 +16,6 @@
 #include "Common.h"
 #include "DBCStores.h"
 #include "DBCStructure.h"
-#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
 #include "FleeManager.h"

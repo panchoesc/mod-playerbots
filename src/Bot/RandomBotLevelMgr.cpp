@@ -8,7 +8,7 @@
  * Jered Little (arena-team exclusion).
  */
 
-#include "CharacterQueries.h"
+#include "PlayerbotQueries.h"
 #include "RandomBotLevelMgr.h"
 #include "ArenaTeamMgr.h"
 #include "DatabaseEnv.h"

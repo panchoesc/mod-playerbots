@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-#include "CharacterQueries.h"
+#include "PlayerbotQueries.h"
 #include "StatsValues.h"
 #include "AiObjectContext.h"
 #include "Group.h"

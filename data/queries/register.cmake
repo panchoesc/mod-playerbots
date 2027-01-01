@@ -1,0 +1,3 @@
+ac_register_pool_queries(auth)
+ac_register_pool_queries(characters)
+ac_register_pool_label(playerbots)

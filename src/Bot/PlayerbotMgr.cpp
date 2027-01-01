@@ -4,7 +4,7 @@
  * or (at your option) any later version.
  */
 
-#include "CharacterQueries.h"
+#include "PlayerbotQueries.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotsDatabase.h"
 #include "BroadcastHelper.h"
@@ -13,7 +13,6 @@
 #include "CharacterPackets.h"
 #include "Common.h"
 #include "Containers.h"
-#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
 #include "Group.h"

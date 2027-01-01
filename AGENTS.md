@@ -13,6 +13,14 @@ an AzerothCore fork. The fork's `AGENTS.md` and `.agents/docs/` apply as a base;
 for paths under this module, this file and `.agents/docs/` win where they differ.
 The fork's SQL placement, `--author` attribution, and e2e rules do not apply here.
 
+## Project rules for the panchoesc fork
+
+In the three-repository workspace, resolve the module's real directory first.
+Read `../wow-tasks/AGENTS.md` and the project rules in `../azerothcore-wotlk/AGENTS.md`
+before planning, editing or reviewing. Follow them through validation and handoff.
+The fork's project rules take precedence for build authorization and PR targets.
+Keep private material out of this repository. Standalone contributors can use the local rules.
+
 ## Agent rules
 
 - **Do not configure or build unless explicitly asked.** Builds are slow and rarely

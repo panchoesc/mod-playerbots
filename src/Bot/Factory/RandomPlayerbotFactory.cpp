@@ -460,38 +460,69 @@ namespace
 {
     constexpr std::size_t CleanupBatchSize = 256;
 
-    void DeleteOrphanOwners(PlayerbotsDatabaseStatements read, PlayerbotsDatabaseStatements remove)
+    // A successful empty lookup has a NULL marker. No result means a
+    // database failure and must stop this startup-only maintenance pass.
+    bool ReadIds(PreparedQueryResult rows, std::vector<uint32>& ids)
     {
-        PreparedQueryResult owners = PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(read));
-        if (!owners)
-            return;
+        if (!rows)
+            return false;
 
-        // Delete only ids positively identified as missing. A failed lookup cannot broaden the delete.
-        std::vector<uint32> batch;
-        batch.reserve(CleanupBatchSize);
-        bool more;
         do
         {
-            batch.push_back(owners->Fetch()[0].Get<uint32>());
-            more = owners->NextRow();
-            if (more && batch.size() < CleanupBatchSize)
+            if (!rows->Fetch()[0].IsNull())
+                ids.push_back(rows->Fetch()[0].Get<uint32>());
+        } while (rows->NextRow());
+
+        std::sort(ids.begin(), ids.end());
+        return true;
+    }
+
+    bool BotAccounts(std::vector<uint32>& ids)
+    {
+        auto const& prefix = sPlayerbotAIConfig.RandomBotAccountPrefix;
+        return !prefix.empty() && ReadIds(LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX, prefix)), ids);
+    }
+
+    bool DeleteOrphanOwners(PlayerbotsDatabaseStatements read, PlayerbotsDatabaseStatements remove)
+    {
+        std::vector<uint32> owners;
+        if (!ReadIds(PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(read)), owners))
+            return false;
+
+        std::span<uint32 const> remaining(owners);
+        while (!remaining.empty())
+        {
+            auto batch = remaining.first(std::min(remaining.size(), CleanupBatchSize));
+            remaining = remaining.subspan(batch.size());
+            auto missing = [](auto const& keys, std::vector<uint32>& out)
+            {
+                return ReadIds(CharacterDatabase.Query(
+                    CharacterStatement(CHAR_SEL_MISSING_BOT_OWNERS, CharacterIdArray(keys))), out);
+            };
+
+            std::vector<uint32> orphans;
+            if (!missing(batch, orphans))
+                return false;
+            if (orphans.empty())
                 continue;
 
-            if (PreparedQueryResult missing = CharacterDatabase.Query(
-                CharacterStatement(CHAR_SEL_MISSING_BOT_OWNERS, CharacterIdArray(batch))))
-            {
-                std::vector<uint32> orphans;
-                do
-                {
-                    orphans.push_back(missing->Fetch()[0].Get<uint32>());
-                } while (missing->NextRow());
+            // Revalidate only positive keys. The DELETE also predicates on
+            // the current owner, protecting rows reassigned in the bot pool.
+            std::vector<uint32> confirmed;
+            if (!missing(orphans, confirmed) || confirmed != orphans)
+                return false;
 
-                auto* statement = PlayerbotsDatabase.GetPreparedStatement(remove);
-                statement->SetData(0, CharacterIdArray(orphans));
-                PlayerbotsDatabase.DirectExecute(statement);
-            }
-            batch.clear();
-        } while (more);
+            auto* statement = PlayerbotsDatabase.GetPreparedStatement(remove);
+            statement->SetData(0, CharacterIdArray(confirmed));
+            PlayerbotsDatabase.DirectExecute(statement);
+        }
+        return true;
+    }
+
+    void StopCleanup()
+    {
+        LOG_ERROR("playerbots", "Bot cleanup interrupted. Verify ownership before resuming maintenance.");
+        World::StopNow(ERROR_EXIT_CODE);
     }
 }
 
@@ -505,14 +536,8 @@ void RandomPlayerbotFactory::CreateRandomBots()
         // never needs a cross-database subquery (the login database may live on
         // a different server than the character database)
         std::vector<uint32> botAccounts;
-        PreparedQueryResult accountResult = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX_ORDERED, sPlayerbotAIConfig.RandomBotAccountPrefix));
-        if (accountResult)
-        {
-            do
-            {
-                botAccounts.push_back(accountResult->Fetch()->Get<uint32>());
-            } while (accountResult->NextRow());
-        }
+        if (!BotAccounts(botAccounts))
+            return StopCleanup();
 
         LOG_INFO("playerbots", "Deleting all random bot characters and accounts ({} bot accounts found)...", botAccounts.size());
 
@@ -530,8 +555,9 @@ void RandomPlayerbotFactory::CreateRandomBots()
             remaining = remaining.subspan(batch.size());
         }
 
-        DeleteOrphanOwners(PLAYERBOTS_SEL_TASK_OWNERS, PLAYERBOTS_DEL_TASK_OWNERS);
-        DeleteOrphanOwners(PLAYERBOTS_SEL_STORE_OWNERS, PLAYERBOTS_DEL_STORE_OWNERS);
+        if (!DeleteOrphanOwners(PLAYERBOTS_SEL_TASK_OWNERS, PLAYERBOTS_DEL_TASK_OWNERS) ||
+            !DeleteOrphanOwners(PLAYERBOTS_SEL_STORE_OWNERS, PLAYERBOTS_DEL_STORE_OWNERS))
+            return StopCleanup();
 
         // Clean up orphaned records in character-related tables
         CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_ARENA_TEAM_MEMBER));
@@ -585,18 +611,13 @@ void RandomPlayerbotFactory::CreateRandomBots()
 
         // Finally, delete the bot accounts themselves
         LOG_INFO("playerbots", "Deleting random bot accounts...");
-        PreparedQueryResult results = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX, sPlayerbotAIConfig.RandomBotAccountPrefix));
-        int32 deletion_count = 0;
-        if (results)
-        {
-            do
-            {
-                Field* fields = results->Fetch();
-                uint32 accId = fields[0].Get<uint32>();
-                LOG_DEBUG("playerbots", "Deleting account accID: {}({})...", accId, ++deletion_count);
-                AccountMgr::DeleteAccount(accId);
-            } while (results->NextRow());
-        }
+        std::vector<uint32> confirmed;
+        if (!BotAccounts(confirmed) || confirmed != botAccounts)
+            return StopCleanup();
+
+        for (uint32 id : confirmed)
+            if (AccountMgr::DeleteAccount(id) != AOR_OK)
+                return StopCleanup();
 
         uint32 timer = getMSTime();
 

@@ -2,4 +2,4 @@
 SELECT id FROM account WHERE username LIKE CONCAT(?, '%') ORDER BY id
 
 -- LOGIN_SEL_ACCOUNT_PREFIX SYNCH
-SELECT id FROM account WHERE username LIKE CONCAT(?, '%')
+SELECT id FROM (SELECT 1) seed LEFT JOIN account ON username LIKE CONCAT(?, '%')

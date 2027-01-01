@@ -1,5 +1,5 @@
 -- CHAR_SEL_MISSING_BOT_OWNERS SYNCH
-SELECT ids.id FROM JSON_TABLE(?, '$[*]' COLUMNS(id INT UNSIGNED PATH '$')) ids LEFT JOIN characters c ON c.guid = ids.id WHERE c.guid IS NULL
+SELECT ids.id FROM JSON_TABLE(?, '$[*]' COLUMNS(id INT UNSIGNED PATH '$')) ids LEFT JOIN characters c ON c.guid = ids.id WHERE c.guid IS NULL UNION ALL SELECT NULL
 
 -- CHAR_SEL_ACCOUNT_SIGNATURE SYNCH
 SELECT playerguid FROM petition_sign WHERE player_account = ? AND petitionguid = ?

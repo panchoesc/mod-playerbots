@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterQueries.h"
 #include "StatsValues.h"
 #include "AiObjectContext.h"
 #include "Group.h"
@@ -52,7 +53,7 @@ bool PetIsDeadValue::Calculate()
     if (!bot->GetPet())
     {
         uint32 ownerid = bot->GetGUID().GetCounter();
-        QueryResult result = CharacterDatabase.Query("SELECT id FROM character_pet WHERE owner = {}", ownerid);
+        PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_PET_IDS, ownerid));
         if (!result)
             return false;
 

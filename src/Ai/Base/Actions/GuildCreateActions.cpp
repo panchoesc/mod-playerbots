@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterQueries.h"
 #include "GuildCreateActions.h"
 #include "ArenaTeam.h"
 #include "BudgetValues.h"
@@ -133,9 +134,10 @@ bool PetitionOfferAction::Execute(Event event)
     data << petitions.front()->GetGUID();
     data << guid;
 
-    QueryResult result =
-        CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE player_account = {} AND petitionguid = {}",
-                                player->GetSession()->GetAccountId(), petitions.front()->GetGUID().GetCounter());
+    PreparedQueryResult result =
+        CharacterDatabase.Query(
+            CharacterStatement(CHAR_SEL_ACCOUNT_SIGNATURE,
+                player->GetSession()->GetAccountId(), petitions.front()->GetGUID().GetCounter()));
     if (result)
     {
         return false;
@@ -143,8 +145,8 @@ bool PetitionOfferAction::Execute(Event event)
 
     bot->GetSession()->QueuePacket(new WorldPacket(data));
 
-    result = CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE petitionguid = {}",
-                                     petitions.front()->GetGUID().GetCounter());
+    result = CharacterDatabase.Query(
+        CharacterStatement(CHAR_SEL_PETITION_SIGNERS, petitions.front()->GetGUID().GetCounter()));
     uint8 signs = result ? (uint8)result->GetRowCount() : 0;
 
     context->GetValue<uint8>("petition signs")->Set(signs);

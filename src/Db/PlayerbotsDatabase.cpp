@@ -12,6 +12,17 @@ void PlayerbotsDatabaseConnection::DoPrepareStatements()
 {
     m_stmts.resize(MAX_PLAYERBOTS_STATEMENTS);
 
+    PrepareStatement(PLAYERBOTS_SEL_TASK_OWNERS,
+        "SELECT DISTINCT owner FROM playerbots_guild_tasks WHERE owner IS NOT NULL", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_SEL_STORE_OWNERS,
+        "SELECT DISTINCT guid FROM playerbots_db_store WHERE guid IS NOT NULL", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_TASK_OWNERS,
+        "DELETE FROM playerbots_guild_tasks WHERE owner IN "
+        "(SELECT id FROM JSON_TABLE(?, '$[*]' COLUMNS(id INT UNSIGNED PATH '$')) ids)", CONNECTION_SYNCH);
+    PrepareStatement(PLAYERBOTS_DEL_STORE_OWNERS,
+        "DELETE FROM playerbots_db_store WHERE guid IN "
+        "(SELECT id FROM JSON_TABLE(?, '$[*]' COLUMNS(id INT UNSIGNED PATH '$')) ids)", CONNECTION_SYNCH);
+
     PrepareStatement(PLAYERBOTS_SEL_CUSTOM_STRATEGY_BY_OWNER, "SELECT DISTINCT name FROM playerbots_custom_strategy WHERE owner = ?", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_CUSTOM_STRATEGY_BY_OWNER_AND_NAME, "SELECT idx, action_line FROM playerbots_custom_strategy WHERE owner = ? AND name = ? ORDER BY idx", CONNECTION_SYNCH);
     PrepareStatement(PLAYERBOTS_SEL_CUSTOM_STRATEGY_BY_OWNER_AND_NAME_AND_IDX, "SELECT action_line FROM playerbots_custom_strategy WHERE owner = ? AND name = ? AND idx = ?", CONNECTION_SYNCH);

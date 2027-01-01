@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterQueries.h"
 #include "PetitionSignAction.h"
 #include "ArenaTeam.h"
 #include "Event.h"
@@ -19,15 +20,15 @@ bool PetitionSignAction::Execute(Event event)
     bool isArena = false;
     p >> petitionGuid >> inviter;
 
-    QueryResult result =
-        CharacterDatabase.Query("SELECT `type` FROM `petition` WHERE `petitionguid` = {}", petitionGuid.GetCounter());
+    PreparedQueryResult result =
+        CharacterDatabase.Query(CharacterStatement(CHAR_SEL_PETITION_TYPE, petitionGuid.GetCounter()));
     if (!result)
     {
         return false;
     }
 
     Field* fields = result->Fetch();
-    uint32 type = fields[0].Get<uint32>();
+    uint32 type = fields[0].Get<uint8>();
 
     bool accept = true;
 

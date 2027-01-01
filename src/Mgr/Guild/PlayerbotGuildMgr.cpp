@@ -4,6 +4,8 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterQueries.h"
+#include "World.h"
 #include "PlayerbotGuildMgr.h"
 #include "CharacterCache.h"
 #include "DatabaseEnv.h"
@@ -151,9 +153,8 @@ void PlayerbotGuildMgr::LoadGuildNames()
     _guildNames.clear();
     _shuffled_guild_keys.clear();
 
-    QueryResult result = CharacterDatabase.Query(
-        "SELECT {} FROM playerbots_guild_names",
-        RandomPlayerbotFactory::GetGuildNameSelector("name"));
+    PreparedQueryResult result = CharacterDatabase.Query(
+        CharacterStatement(CHAR_SEL_BOT_GUILD_NAMES, std::string_view(localeNames[sWorld->GetDefaultDbcLocale()])));
 
     if (!result)
     {
@@ -182,7 +183,7 @@ void PlayerbotGuildMgr::LoadGuildNames()
 
 void PlayerbotGuildMgr::ValidateGuildCache()
 {
-    QueryResult result = CharacterDatabase.Query("SELECT guildid, name FROM guild");
+    PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_GUILD_NAMES));
     if (!result)
     {
         LOG_ERROR("playerbots", "No guilds found in database, resetting guild cache");
@@ -240,7 +241,7 @@ void PlayerbotGuildMgr::DeleteRandomBotGuilds()
     LOG_INFO("playerbots", "Deleting randombot guilds...");
     std::vector<uint32> guildsToDisband;
 
-    if (QueryResult result = CharacterDatabase.Query("SELECT guildid, leaderguid FROM guild"))
+    if (PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_GUILD_LEADERS)))
     {
         do
         {

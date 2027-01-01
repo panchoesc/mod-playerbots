@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "CharacterQueries.h"
 #include "RandomPlayerbotMgr.h"
 #include "PlayerbotsDatabase.h"
 #include "AiFactory.h"
@@ -175,6 +176,35 @@ double botPIDImpl::calculate(double setpoint, double pv)
 botPIDImpl::~botPIDImpl() {}
 
 uint32 RandomPlayerbotMgr::GetMaxAllowedBotCount() { return GetEventValue(0, "bot_count"); }
+
+RandomPlayerbotMgr::RandomPlayerbotMgr() : PlayerbotHolder()
+{
+    this->playersLevel = sPlayerbotAIConfig.RandomBotStartingLevel;
+
+    if (sPlayerbotAIConfig.Enabled || sPlayerbotAIConfig.RandomBotAutologin)
+    {
+        PlayerbotCommandServer::instance().Start();
+    }
+
+    BattlegroundData.clear();  // Clear here and here only.
+
+    // Cleanup on server start: orphaned pet data that's often left behind by bot pets that no longer exist in the DB
+    CharacterDatabase.Execute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_AURA));
+    CharacterDatabase.Execute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_SPELL));
+    CharacterDatabase.Execute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_SPELL_COOLDOWN));
+
+    for (int bracket = BG_BRACKET_ID_FIRST; bracket < MAX_BATTLEGROUND_BRACKETS; ++bracket)
+    {
+        for (int queueType = BATTLEGROUND_QUEUE_AV; queueType < MAX_BATTLEGROUND_QUEUE_TYPES; ++queueType)
+        {
+            this->BattlegroundData[queueType][bracket] = BattlegroundInfo();
+        }
+    }
+
+    this->BgCheckTimer = 0;
+    this->LfgCheckTimer = 0;
+    this->PlayersCheckTimer = 0;
+}
 
 void RandomPlayerbotMgr::LogPlayerLocation()
 {
@@ -1939,10 +1969,8 @@ void RandomPlayerbotMgr::PrepareAddclassCache()
             if (claz == 10)
                 continue;
 
-            QueryResult results = CharacterDatabase.Query(
-                "SELECT guid, race FROM characters "
-                "WHERE account = {} AND class = '{}' AND online = 0",
-                accountId, claz);
+            PreparedQueryResult results = CharacterDatabase.Query(
+                CharacterStatement(CHAR_SEL_OFFLINE_BY_CLASS, accountId, claz));
 
             if (results)
             {
@@ -1950,7 +1978,7 @@ void RandomPlayerbotMgr::PrepareAddclassCache()
                 {
                     Field* fields = results->Fetch();
                     ObjectGuid guid = ObjectGuid(HighGuid::Player, fields[0].Get<uint32>());
-                    uint32 race = fields[1].Get<uint32>();
+                    uint32 race = fields[1].Get<uint8>();
                     bool isAlliance = race == 1 || race == 3 || race == 4 || race == 7 || race == 11;
                     addclassCache[GetTeamClassIdx(isAlliance, claz)].insert(guid);
                     collected++;
@@ -2811,8 +2839,8 @@ bool RandomPlayerbotMgr::HandlePlayerbotConsoleCommand(ChatHandler* /*handler*/,
              i != sPlayerbotAIConfig.RandomBotAccounts.end(); ++i)
         {
             uint32 account = *i;
-            if (QueryResult results = CharacterDatabase.Query(
-                    "SELECT guid FROM characters WHERE account = {} AND name like '{}'", account, name.c_str()))
+            if (PreparedQueryResult results = CharacterDatabase.Query(
+                CharacterStatement(CHAR_SEL_ACCOUNT_NAME_MATCH, account, name)))
             {
                 do
                 {

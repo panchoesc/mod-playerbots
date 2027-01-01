@@ -8,6 +8,7 @@
  * Jered Little (arena-team exclusion).
  */
 
+#include "CharacterQueries.h"
 #include "RandomBotLevelMgr.h"
 #include "ArenaTeamMgr.h"
 #include "DatabaseEnv.h"
@@ -367,7 +368,7 @@ void RandomBotLevelMgr::AdjustBotToRange(Player* bot, int targetRangeIndex, Team
 void RandomBotLevelMgr::LoadSocialFriendList()
 {
     _socialFriendsList.clear();
-    QueryResult result = CharacterDatabase.Query("SELECT friend FROM character_social WHERE flags = 1");
+    PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_FRIEND_IDS));
 
     if (!result || result->GetRowCount() == 0)
         return;

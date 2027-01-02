@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "PlayerbotQueries.h"
 #include "GuildValues.h"
 #include "Playerbots.h"
 
@@ -16,7 +17,7 @@ uint8 PetitionSignsValue::Calculate()
     if (petitions.empty())
         return 0;
 
-    QueryResult result = CharacterDatabase.Query("SELECT playerguid FROM petition_sign WHERE petitionguid = {}",
-                                                 petitions.front()->GetGUID().GetCounter());
+    PreparedQueryResult result = CharacterDatabase.Query(
+        CharacterStatement(CHAR_SEL_PETITION_SIGNERS, petitions.front()->GetGUID().GetCounter()));
     return result ? (uint8)result->GetRowCount() : 0;
 }

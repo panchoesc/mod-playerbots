@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "PlayerbotQueries.h"
 #include "RandomPlayerbotFactory.h"
 #include "PlayerbotsDatabase.h"
 #include "AccountMgr.h"
@@ -12,9 +13,7 @@
 #include "DBCStores.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
-#include "AuthQueries.h"
 #include "DatabaseEnv.h"
-#include "LocaleColumns.h"
 #include "Log.h"
 #include "PlayerbotAI.h"
 #include "PlayerbotAIConfig.h"
@@ -29,46 +28,7 @@
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
-
-void RandomPlayerbotFactory::LoadLocalizedNameColumns()
-{
-    LocaleConstant const locale = sWorld->GetDefaultDbcLocale();
-    auto hasDefaultLocaleColumn = [locale](std::string const& table)
-    {
-        for (LocaleColumn const& localeColumn : GetLocaleColumns(CharacterDatabase, table,
-                 [](LocaleConstant columnLocale) { return std::string("name_") + localeNames[columnLocale]; }))
-        {
-            if (localeColumn.Locale == locale)
-                return true;
-        }
-
-        return false;
-    };
-
-    _guildNamesLocalized = hasDefaultLocaleColumn("playerbots_guild_names");
-    _arenaTeamNamesLocalized = hasDefaultLocaleColumn("playerbots_arena_team_names");
-}
-
-std::string RandomPlayerbotFactory::GetGuildNameSelector(std::string const& column)
-{
-    return GetLocalizedNameSelector(_guildNamesLocalized, column);
-}
-
-std::string RandomPlayerbotFactory::GetArenaTeamNameSelector(std::string const& column)
-{
-    return GetLocalizedNameSelector(_arenaTeamNamesLocalized, column);
-}
-
-std::string RandomPlayerbotFactory::GetLocalizedNameSelector(bool localized, std::string const& column)
-{
-    if (!localized)
-        return column;
-
-    LocaleConstant const locale = sWorld->GetDefaultDbcLocale();
-
-    // Fall back to the enUS column when the localized one is NULL or empty
-    return Acore::StringFormat("COALESCE(NULLIF({}_{}, ''), {})", column, localeNames[locale], column);
-}
+#include <span>
 
 constexpr RandomPlayerbotFactory::NameRaceAndGender RandomPlayerbotFactory::CombineRaceAndGender(uint8 race,
                                                                                                 uint8 gender)
@@ -234,13 +194,8 @@ std::string const RandomPlayerbotFactory::CreateRandomBotName(NameRaceAndGender 
     int tries = 3;
     while (--tries)
     {
-        QueryResult result = CharacterDatabase.Query(
-            "SELECT n.name "
-            "FROM playerbots_names n "
-            "LEFT OUTER JOIN characters c ON c.name = n.name "
-            "WHERE c.guid IS NULL and n.gender = '{}' "
-            "ORDER BY RAND() LIMIT 1",
-            static_cast<uint8>(raceAndGender));
+        PreparedQueryResult result = CharacterDatabase.Query(
+            CharacterStatement(CHAR_SEL_BOT_UNUSED_NAME, static_cast<uint8>(raceAndGender)));
         if (!result)
         {
             break;
@@ -501,6 +456,76 @@ uint32 RandomPlayerbotFactory::CalculateAvailableCharsPerAccount()
     return availableChars;
 }
 
+namespace
+{
+    constexpr std::size_t CleanupBatchSize = 256;
+
+    // A successful empty lookup has a NULL marker. No result means a
+    // database failure and must stop this startup-only maintenance pass.
+    bool ReadIds(PreparedQueryResult rows, std::vector<uint32>& ids)
+    {
+        if (!rows)
+            return false;
+
+        do
+        {
+            if (!rows->Fetch()[0].IsNull())
+                ids.push_back(rows->Fetch()[0].Get<uint32>());
+        } while (rows->NextRow());
+
+        std::sort(ids.begin(), ids.end());
+        return true;
+    }
+
+    bool BotAccounts(std::vector<uint32>& ids)
+    {
+        auto const& prefix = sPlayerbotAIConfig.RandomBotAccountPrefix;
+        return !prefix.empty() && ReadIds(LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX, prefix)), ids);
+    }
+
+    bool DeleteOrphanOwners(PlayerbotsDatabaseStatements read, PlayerbotsDatabaseStatements remove)
+    {
+        std::vector<uint32> owners;
+        if (!ReadIds(PlayerbotsDatabase.Query(PlayerbotsDatabase.GetPreparedStatement(read)), owners))
+            return false;
+
+        std::span<uint32 const> remaining(owners);
+        while (!remaining.empty())
+        {
+            auto batch = remaining.first(std::min(remaining.size(), CleanupBatchSize));
+            remaining = remaining.subspan(batch.size());
+            auto missing = [](auto const& keys, std::vector<uint32>& out)
+            {
+                return ReadIds(CharacterDatabase.Query(
+                    CharacterStatement(CHAR_SEL_MISSING_BOT_OWNERS, CharacterIdArray(keys))), out);
+            };
+
+            std::vector<uint32> orphans;
+            if (!missing(batch, orphans))
+                return false;
+            if (orphans.empty())
+                continue;
+
+            // Revalidate only positive keys. The DELETE also predicates on
+            // the current owner, protecting rows reassigned in the bot pool.
+            std::vector<uint32> confirmed;
+            if (!missing(orphans, confirmed) || confirmed != orphans)
+                return false;
+
+            auto* statement = PlayerbotsDatabase.GetPreparedStatement(remove);
+            statement->SetData(0, CharacterIdArray(confirmed));
+            PlayerbotsDatabase.DirectExecute(statement);
+        }
+        return true;
+    }
+
+    void StopCleanup()
+    {
+        LOG_ERROR("playerbots", "Bot cleanup interrupted. Verify ownership before resuming maintenance.");
+        World::StopNow(ERROR_EXIT_CODE);
+    }
+}
+
 void RandomPlayerbotFactory::CreateRandomBots()
 {
     /* multi-thread here is meaningless? since the async db operations */
@@ -511,24 +536,8 @@ void RandomPlayerbotFactory::CreateRandomBots()
         // never needs a cross-database subquery (the login database may live on
         // a different server than the character database)
         std::vector<uint32> botAccounts;
-        PreparedQueryResult accountResult = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX_ORDERED, sPlayerbotAIConfig.RandomBotAccountPrefix));
-        if (accountResult)
-        {
-            do
-            {
-                botAccounts.push_back(accountResult->Fetch()->Get<uint32>());
-            } while (accountResult->NextRow());
-        }
-
-        std::string botAccountIds;
-        for (uint32 accountId : botAccounts)
-        {
-            if (!botAccountIds.empty())
-                botAccountIds += ", ";
-            botAccountIds += std::to_string(accountId);
-        }
-        if (botAccountIds.empty())
-            botAccountIds = "0";    // account ids start at 1, so this matches nothing
+        if (!BotAccounts(botAccounts))
+            return StopCleanup();
 
         LOG_INFO("playerbots", "Deleting all random bot characters and accounts ({} bot accounts found)...", botAccounts.size());
 
@@ -537,95 +546,84 @@ void RandomPlayerbotFactory::CreateRandomBots()
         PlayerbotsDatabase.DirectExecute(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_RANDOM_BOTS));
         PlayerbotsDatabase.DirectExecute(PlayerbotsDatabase.GetPreparedStatement(PLAYERBOTS_DEL_ACCOUNT_TYPE));
 
-        // Get the character database name dynamically (used in same-server subqueries below)
-        std::string characterDBName = CharacterDatabase.GetConnectionInfo()->database;
-
-        // Delete all characters from bot accounts (by explicit id list, no cross-database subquery)
-        CharacterDatabase.Execute("DELETE FROM characters WHERE account IN (" + botAccountIds + ")");
-
-        // Wait for the characters to be deleted before proceeding to dependent deletes
-        while (CharacterDatabase.QueueSize())
+        // Complete all account batches before testing ownership on the character pool.
+        std::span<uint32 const> remaining(botAccounts);
+        while (!remaining.empty())
         {
-            std::this_thread::sleep_for(1s);
+            auto batch = remaining.first(std::min(remaining.size(), CleanupBatchSize));
+            CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ACCOUNTS, CharacterIdArray(batch)));
+            remaining = remaining.subspan(batch.size());
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));    // Extra 100ms fixed delay for safety.
 
-        // Clean up orphaned entries in playerbots_guild_tasks
-        PlayerbotsDatabase.DirectExecute("DELETE FROM playerbots_guild_tasks WHERE owner NOT IN (SELECT guid FROM " + characterDBName + ".characters)");
-
-        // Clean up orphaned entries in playerbots_db_store (explicit id list, no cross-database subquery)
-        PlayerbotsDatabase.DirectExecute("DELETE FROM playerbots_db_store WHERE guid NOT IN (SELECT guid FROM " + characterDBName + ".characters WHERE account NOT IN (" + botAccountIds + "))");
+        if (!DeleteOrphanOwners(PLAYERBOTS_SEL_TASK_OWNERS, PLAYERBOTS_DEL_TASK_OWNERS) ||
+            !DeleteOrphanOwners(PLAYERBOTS_SEL_STORE_OWNERS, PLAYERBOTS_DEL_STORE_OWNERS))
+            return StopCleanup();
 
         // Clean up orphaned records in character-related tables
-        CharacterDatabase.Execute("DELETE FROM arena_team_member WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM arena_team WHERE arenaTeamId NOT IN (SELECT arenaTeamId FROM arena_team_member)");
-        CharacterDatabase.Execute("DELETE FROM character_account_data WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_achievement WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_achievement_progress WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_action WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_arena_stats WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_aura WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_entry_point WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_glyphs WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_homebind WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_inventory WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM item_instance WHERE owner_guid NOT IN (SELECT guid FROM characters) AND owner_guid > 0");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_ARENA_TEAM_MEMBER));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_ARENA_TEAM));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ACCOUNT_DATA));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ACHIEVEMENT));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ACHIEVEMENT_PROGRESS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ACTION));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ARENA_STATS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_AURA));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_ENTRY_POINT));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_GLYPHS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_HOMEBIND));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_INVENTORY));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_ITEM_INSTANCE));
 
         // Clean up pet data
-        CharacterDatabase.Execute("DELETE FROM character_pet WHERE owner NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM pet_aura WHERE guid NOT IN (SELECT id FROM character_pet)");
-        CharacterDatabase.Execute("DELETE FROM pet_spell WHERE guid NOT IN (SELECT id FROM character_pet)");
-        CharacterDatabase.Execute("DELETE FROM pet_spell_cooldown WHERE guid NOT IN (SELECT id FROM character_pet)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_PET));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_AURA));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_SPELL));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PET_SPELL_COOLDOWN));
 
         // Clean up character data
-        CharacterDatabase.Execute("DELETE FROM character_queststatus WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_queststatus_rewarded WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_reputation WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_skills WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_social WHERE friend NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_spell WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_spell_cooldown WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM character_talent WHERE guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM corpse WHERE guid NOT IN (SELECT guid FROM characters)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_QUESTSTATUS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_QUESTSTATUS_REWARDED));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_REPUTATION));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_SKILLS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_SOCIAL));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_SPELL));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_SPELL_COOLDOWN));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CHARACTER_TALENT));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_CORPSE));
 
         // Clean up group data
-        CharacterDatabase.Execute("DELETE FROM `groups` WHERE leaderGuid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM group_member WHERE memberGuid NOT IN (SELECT guid FROM characters)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GROUPS));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GROUP_MEMBER));
 
         // Clean up mail
-        CharacterDatabase.Execute("DELETE FROM mail WHERE receiver NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM mail_items WHERE receiver NOT IN (SELECT guid FROM characters)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_MAIL));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_MAIL_ITEMS));
 
         // Clean up guild data
-        CharacterDatabase.Execute("DELETE FROM guild WHERE leaderguid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM guild_bank_eventlog WHERE guildid NOT IN (SELECT guildid FROM guild)");
-        CharacterDatabase.Execute("DELETE FROM guild_member WHERE guildid NOT IN (SELECT guildid FROM guild) OR guid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM guild_rank WHERE guildid NOT IN (SELECT guildid FROM guild)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GUILD));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GUILD_BANK_EVENTLOG));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GUILD_MEMBER));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_GUILD_RANK));
 
         // Clean up petition data
-        CharacterDatabase.Execute("DELETE FROM petition WHERE ownerguid NOT IN (SELECT guid FROM characters)");
-        CharacterDatabase.Execute("DELETE FROM petition_sign WHERE ownerguid NOT IN (SELECT guid FROM characters) OR playerguid NOT IN (SELECT guid FROM characters)");
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PETITION));
+        CharacterDatabase.DirectExecute(CharacterStatement(CHAR_DEL_BOT_ORPHAN_PETITION_SIGN));
 
         // Finally, delete the bot accounts themselves
         LOG_INFO("playerbots", "Deleting random bot accounts...");
-        PreparedQueryResult results = LoginDatabase.Query(LoginStatement(LOGIN_SEL_ACCOUNT_PREFIX, sPlayerbotAIConfig.RandomBotAccountPrefix));
-        int32 deletion_count = 0;
-        if (results)
-        {
-            do
-            {
-                Field* fields = results->Fetch();
-                uint32 accId = fields[0].Get<uint32>();
-                LOG_DEBUG("playerbots", "Deleting account accID: {}({})...", accId, ++deletion_count);
-                AccountMgr::DeleteAccount(accId);
-            } while (results->NextRow());
-        }
+        std::vector<uint32> confirmed;
+        if (!BotAccounts(confirmed) || confirmed != botAccounts)
+            return StopCleanup();
+
+        for (uint32 id : confirmed)
+            if (AccountMgr::DeleteAccount(id) != AOR_OK)
+                return StopCleanup();
 
         uint32 timer = getMSTime();
 
         // After ALL deletions, make sure data is commited to DB
         LoginMaintenance(LoginAction::Commit);
-        CharacterDatabase.Execute("COMMIT");
+        CharacterMaintenance(CharacterAction::Commit);
 
         // Wait for all pending database operations to complete
         while (LoginDatabase.QueueSize() || CharacterDatabase.QueueSize() || PlayerbotsDatabase.QueueSize())
@@ -636,7 +634,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
 
         // Flush tables to ensure all data in memory are written to disk
         LoginMaintenance(LoginAction::FlushTables);
-        CharacterDatabase.Execute("FLUSH TABLES");
+        CharacterMaintenance(CharacterAction::FlushTables);
         PlayerbotsDatabase.DirectExecute("FLUSH TABLES");
 
         LOG_INFO("playerbots", ">> Random bot accounts and data deleted in {} ms", GetMSTimeDiffToNow(timer));
@@ -729,7 +727,7 @@ void RandomPlayerbotFactory::CreateRandomBots()
         {
             nameCached = true;
             LOG_INFO("playerbots", "Creating cache for names per gender and race...");
-            QueryResult result = CharacterDatabase.Query("SELECT name, gender FROM playerbots_names");
+            PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_BOT_NAMES));
             if (!result)
             {
                 LOG_ERROR("playerbots", "No more unused names left");
@@ -815,7 +813,7 @@ std::string const RandomPlayerbotFactory::CreateRandomGuildName()
 {
     std::string guildName = "";
 
-    QueryResult result = CharacterDatabase.Query("SELECT MAX(name_id) FROM playerbots_guild_names");
+    PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_BOT_MAX_GUILD_NAME));
     if (!result)
     {
         LOG_ERROR("playerbots", "No more names left for random guilds");
@@ -826,12 +824,8 @@ std::string const RandomPlayerbotFactory::CreateRandomGuildName()
     uint32 maxId = fields[0].Get<uint32>();
 
     uint32 id = urand(0, maxId);
-    std::string nameExpr = GetGuildNameSelector("n.name");
     result = CharacterDatabase.Query(
-        "SELECT {} FROM playerbots_guild_names n "
-        "LEFT OUTER JOIN guild e ON e.name = {} "
-        "WHERE e.guildid IS NULL AND n.name_id >= {} LIMIT 1",
-        nameExpr, nameExpr, id);
+        CharacterStatement(CHAR_SEL_BOT_GUILD_NAME, std::string_view(localeNames[sWorld->GetDefaultDbcLocale()]), id));
     if (!result)
     {
         LOG_ERROR("playerbots", "No more names left for random guilds");
@@ -883,12 +877,8 @@ void RandomPlayerbotFactory::LoadArenaTeamData()
     _availableArenaTeamNames.clear();
 
     // Join on the localized name so already-taken localized names are filtered out
-    std::string nameExpr = GetArenaTeamNameSelector("n.name");
-    QueryResult result = CharacterDatabase.Query(
-        "SELECT {} FROM playerbots_arena_team_names n "
-        "LEFT OUTER JOIN arena_team e ON e.name = {} "
-        "WHERE e.arenateamid IS NULL",
-        nameExpr, nameExpr);
+    PreparedQueryResult result = CharacterDatabase.Query(
+        CharacterStatement(CHAR_SEL_BOT_ARENA_NAMES, std::string_view(localeNames[sWorld->GetDefaultDbcLocale()])));
 
     if (!result)
     {

@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "PlayerbotQueries.h"
 #include "PlayerbotMgr.h"
 #include "PlayerbotsDatabase.h"
 #include "BroadcastHelper.h"
@@ -12,7 +13,6 @@
 #include "CharacterPackets.h"
 #include "Common.h"
 #include "Containers.h"
-#include "AuthQueries.h"
 #include "DatabaseEnv.h"
 #include "Define.h"
 #include "Group.h"
@@ -286,9 +286,16 @@ void PlayerbotHolder::HandlePlayerBotLoginCallback(PlayerbotLoginQueryHolder con
 
 void PlayerbotHolder::UpdateSessions()
 {
+    std::vector<ObjectGuid> reload;
     for (PlayerBotMap::const_iterator itr = GetPlayerBotsBegin(); itr != GetPlayerBotsEnd(); ++itr)
     {
         Player* const bot = itr->second;
+        if (bot->GetSession()->NeedsTransferReload())
+        {
+            reload.push_back(bot->GetGUID());
+            continue;
+        }
+
         // Nothing else drives a headless session's async query, transaction and holder callbacks
         bot->GetSession()->ProcessQueryCallbacks();
         if (bot->IsBeingTeleported())
@@ -304,6 +311,10 @@ void PlayerbotHolder::UpdateSessions()
             HandleBotPackets(bot->GetSession());
         }
     }
+
+    // Logout removes entries from the map, so do it after iteration.
+    for (ObjectGuid guid : reload)
+        LogoutPlayerBot(guid);
 }
 
 void PlayerbotHolder::HandleBotPackets(WorldSession* session)
@@ -318,6 +329,8 @@ void PlayerbotHolder::HandleBotPackets(WorldSession* session)
             continue;
         }
         opHandle->Call(session, *packet);
+        if (session->NeedsTransferReload())
+            break;
     }
 }
 
@@ -905,8 +918,7 @@ std::string const PlayerbotHolder::ProcessBotCommand(std::string const cmd, Obje
 // Added for gender choice : Returns the gender of an offline character: 0 = male, 1 = female.
 static uint8 GetOfflinePlayerGender(ObjectGuid guid)
 {
-    QueryResult result = CharacterDatabase.Query(
-        "SELECT gender FROM characters WHERE guid = {}", guid.GetCounter());
+    PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_PLAYER_GENDER, guid.GetCounter()));
 
     if (result)
         return (*result)[0].Get<uint8>();       // 0 = male, 1 = female
@@ -1359,7 +1371,8 @@ std::vector<std::string> PlayerbotHolder::HandlePlayerbotCommand(char const* arg
                 }
             }
 
-            QueryResult results = CharacterDatabase.Query("SELECT name FROM characters WHERE account = {}", accountId);
+            PreparedQueryResult results = CharacterDatabase.Query(
+                CharacterStatement(CHAR_SEL_ACCOUNT_NAMES, accountId));
             if (results)
             {
                 do
@@ -1430,7 +1443,7 @@ uint32 PlayerbotHolder::GetAccountId(ObjectGuid guid)
 
     ObjectGuid::LowType lowguid = guid.GetCounter();
 
-    if (QueryResult result = CharacterDatabase.Query("SELECT account FROM characters WHERE guid = {}", lowguid))
+    if (PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_CHARACTER_ACCOUNT, lowguid)))
     {
         uint32 acc = (*result)[0].Get<uint32>();
         return acc;
@@ -1473,8 +1486,8 @@ std::string const PlayerbotHolder::ListBots(Player* master)
 
     if (master)
     {
-        QueryResult results = CharacterDatabase.Query("SELECT class, name FROM characters WHERE account = {}",
-                                                      master->GetSession()->GetAccountId());
+        PreparedQueryResult results = CharacterDatabase.Query(
+            CharacterStatement(CHAR_SEL_ACCOUNT_CLASSES, master->GetSession()->GetAccountId()));
         if (results)
         {
             do
@@ -1751,7 +1764,7 @@ void PlayerbotMgr::OnPlayerLogin(Player* player)
         return;
 
     uint32 accountId = session->GetAccountId();
-    QueryResult results = CharacterDatabase.Query("SELECT name FROM characters WHERE account = {}", accountId);
+    PreparedQueryResult results = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_ACCOUNT_NAMES, accountId));
     if (results)
     {
         std::ostringstream out;

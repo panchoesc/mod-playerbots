@@ -5,6 +5,7 @@
  */
 
 #include "TradeStatusAction.h"
+#include "BotTransfer.h"
 #include "AiObjectContext.h"
 #include "CraftValue.h"
 #include "Event.h"
@@ -74,56 +75,72 @@ bool TradeStatusAction::Execute(Event event)
         (status == TRADE_STATUS_BACK_TO_TRADE &&
          trader->GetTradeData() && trader->GetTradeData()->IsAccepted()))
     {
-        WorldPacket p;
-        // The core counts an accept only when it echoes the partner's current offer version.
-        uint32 const offerVersion = trader->GetTradeData() ? trader->GetTradeData()->GetServerStateIndex() : 0;
-        p << offerVersion;
+        if (!trader->GetTradeData() || !bot->GetTradeData())
+            return false;
 
+        uint32 const offerVersion = trader->GetTradeData()->GetServerStateIndex();
+        uint32 const ownVersion = bot->GetTradeData()->GetServerStateIndex();
         uint32 discount = sRandomPlayerbotMgr.GetTradeDiscount(bot, trader);
         if (CheckTrade())
         {
-            std::map<uint32, uint32> givenItemIds, takenItemIds;
-            for (uint32 slot = 0; slot < TRADE_SLOT_TRADED_COUNT; ++slot)
+            return BotTransfer::Queue(bot, [partner = trader->GetGUID(), offerVersion, ownVersion, discount]
+                (Player* bot, PlayerbotAI* ai)
             {
-                Item* item = trader->GetTradeData()->GetItem((TradeSlots)slot);
-                if (item)
-                    givenItemIds[item->GetTemplate()->ItemId] += item->GetCount();
+                Player* trader = bot->GetTrader();
+                if (!trader || trader->GetGUID() != partner || !trader->GetTradeData() || !bot->GetTradeData() ||
+                    trader->GetTradeData()->GetServerStateIndex() != offerVersion ||
+                    bot->GetTradeData()->GetServerStateIndex() != ownVersion)
+                    return false;
 
-                item = bot->GetTradeData()->GetItem((TradeSlots)slot);
-                if (item)
-                    takenItemIds[item->GetTemplate()->ItemId] += item->GetCount();
-            }
+                auto* context = ai->GetAiObjectContext();
+                std::map<uint32, uint32> givenItemIds, takenItemIds;
+                for (uint32 slot = 0; slot < TRADE_SLOT_TRADED_COUNT; ++slot)
+                {
+                    Item* item = trader->GetTradeData()->GetItem((TradeSlots)slot);
+                    if (item)
+                        givenItemIds[item->GetTemplate()->ItemId] += item->GetCount();
 
-            bot->GetSession()->HandleAcceptTradeOpcode(p);
-            if (bot->GetTradeData())
-            {
-                sRandomPlayerbotMgr.SetTradeDiscount(bot, trader, discount);
-                return false;
-            }
+                    item = bot->GetTradeData()->GetItem((TradeSlots)slot);
+                    if (item)
+                        takenItemIds[item->GetTemplate()->ItemId] += item->GetCount();
+                }
 
-            for (std::map<uint32, uint32>::iterator i = givenItemIds.begin(); i != givenItemIds.end(); ++i)
-            {
-                uint32 itemId = i->first;
-                uint32 count = i->second;
+                WorldPacket packet;
+                packet << offerVersion;
+                bot->GetSession()->HandleAcceptTradeOpcode(packet);
+                if (bot->GetSession()->NeedsTransferReload())
+                    return false;
 
-                CraftData& craftData = AI_VALUE(CraftData&, "craft");
-                if (!craftData.IsEmpty() && craftData.IsRequired(itemId))
-                    craftData.AddObtained(itemId, count);
+                if (bot->GetTradeData())
+                {
+                    sRandomPlayerbotMgr.SetTradeDiscount(bot, trader, discount);
+                    return false;
+                }
 
-                GuildTaskMgr::instance().CheckItemTask(itemId, count, trader, bot);
-            }
+                for (std::map<uint32, uint32>::iterator i = givenItemIds.begin(); i != givenItemIds.end(); ++i)
+                {
+                    uint32 itemId = i->first;
+                    uint32 count = i->second;
 
-            for (std::map<uint32, uint32>::iterator i = takenItemIds.begin(); i != takenItemIds.end(); ++i)
-            {
-                uint32 itemId = i->first;
-                uint32 count = i->second;
+                    CraftData& craftData = AI_VALUE(CraftData&, "craft");
+                    if (!craftData.IsEmpty() && craftData.IsRequired(itemId))
+                        craftData.AddObtained(itemId, count);
 
-                CraftData& craftData = AI_VALUE(CraftData&, "craft");
-                if (!craftData.IsEmpty() && craftData.itemId == itemId)
-                    craftData.Crafted(count);
-            }
+                    GuildTaskMgr::instance().CheckItemTask(itemId, count, trader, bot);
+                }
 
-            return true;
+                for (std::map<uint32, uint32>::iterator i = takenItemIds.begin(); i != takenItemIds.end(); ++i)
+                {
+                    uint32 itemId = i->first;
+                    uint32 count = i->second;
+
+                    CraftData& craftData = AI_VALUE(CraftData&, "craft");
+                    if (!craftData.IsEmpty() && craftData.itemId == itemId)
+                        craftData.Crafted(count);
+                }
+
+                return true;
+            });
         }
     }
     else if (status == TRADE_STATUS_BEGIN_TRADE)

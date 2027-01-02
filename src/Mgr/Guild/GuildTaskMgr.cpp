@@ -4,6 +4,7 @@
  * or (at your option) any later version.
  */
 
+#include "PlayerbotQueries.h"
 #include "GuildTaskMgr.h"
 #include "PlayerbotsDatabase.h"
 #include "ChatHelper.h"
@@ -1100,8 +1101,7 @@ void GuildTaskMgr::CheckKillTaskInternal(Player* player, Unit* victim)
 void GuildTaskMgr::CleanupAdverts()
 {
     uint32 deliverTime = time(nullptr) - sPlayerbotAIConfig.MinGuildTaskChangeTime;
-    QueryResult result = CharacterDatabase.Query(
-        "SELECT id, receiver FROM mail WHERE subject LIKE 'Guild Task%%' AND deliver_time <= {}", deliverTime);
+    PreparedQueryResult result = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_GUILD_TASK_MAIL, deliverTime));
     if (!result)
         return;
 
@@ -1119,8 +1119,7 @@ void GuildTaskMgr::CleanupAdverts()
 
     if (count > 0)
     {
-        CharacterDatabase.Execute("DELETE FROM mail WHERE subject LIKE 'Guild Task%%' AND deliver_time <= {}",
-                                  deliverTime);
+        CharacterDatabase.Execute(CharacterStatement(CHAR_DEL_GUILD_TASK_MAIL, deliverTime));
         LOG_INFO("playerbots", "{} old gtask adverts removed", count);
     }
 }
@@ -1128,12 +1127,8 @@ void GuildTaskMgr::CleanupAdverts()
 void GuildTaskMgr::RemoveDuplicatedAdverts()
 {
     uint32 deliverTime = time(nullptr);
-    QueryResult result = CharacterDatabase.Query(
-        "SELECT m.id, m.receiver FROM (SELECT MAX(id) AS id, subject, receiver FROM mail WHERE subject LIKE 'Guild "
-        "Task%%' "
-        "AND deliver_time <= {} GROUP BY subject, receiver) q JOIN mail m ON m.subject = q.subject WHERE m.id <> q.id "
-        "AND m.deliver_time <= {}",
-        deliverTime, deliverTime);
+    PreparedQueryResult result = CharacterDatabase.Query(
+        CharacterStatement(CHAR_SEL_DUPLICATE_TASK_MAIL, deliverTime, deliverTime));
 
     if (!result)
         return;
@@ -1172,23 +1167,10 @@ void GuildTaskMgr::RemoveDuplicatedAdverts()
 
 void GuildTaskMgr::DeleteMail(std::vector<uint32> buffer)
 {
-    std::ostringstream sql;
-    sql << "DELETE FROM mail WHERE id IN (";
+    if (buffer.empty())
+        return;
 
-    bool first = true;
-    for (std::vector<uint32>::iterator j = buffer.begin(); j != buffer.end(); ++j)
-    {
-        if (first)
-            first = false;
-        else
-            sql << ",";
-
-        sql << *j;
-    }
-
-    sql << ")";
-
-    CharacterDatabase.Execute(sql.str().c_str());
+    CharacterDatabase.Execute(CharacterStatement(CHAR_DEL_TASK_MAIL_IDS, CharacterIdArray(buffer)));
 }
 
 bool GuildTaskMgr::CheckTaskTransfer(std::string const text, Player* ownerPlayer, Player* bot)
@@ -1216,7 +1198,7 @@ bool GuildTaskMgr::CheckTaskTransfer(std::string const text, Player* ownerPlayer
 
     uint32 account = ownerPlayer->GetSession()->GetAccountId();
 
-    if (QueryResult results = CharacterDatabase.Query("SELECT guid, name FROM characters WHERE account = {}", account))
+    if (PreparedQueryResult results = CharacterDatabase.Query(CharacterStatement(CHAR_SEL_ACCOUNT_CHARACTERS, account)))
     {
         do
         {

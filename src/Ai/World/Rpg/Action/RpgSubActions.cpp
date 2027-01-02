@@ -5,6 +5,7 @@
  */
 
 #include "RpgSubActions.h"
+#include "BotTransfer.h"
 #include "BudgetValues.h"
 #include "ChooseRpgTargetAction.h"
 #include "EmoteAction.h"
@@ -446,11 +447,23 @@ bool RpgTradeUsefulAction::Execute(Event /*event*/)
             {
                 // bot->Say("End trade with" + chat->FormatWorldobject(player), (bot->GetTeamId() == TEAM_ALLIANCE ?
                 // LANG_COMMON : LANG_ORCISH));
-                WorldPacket p;
-                // The core counts an accept only when it echoes the partner's current offer version.
-                uint32 const offerVersion = player->GetTradeData() ? player->GetTradeData()->GetServerStateIndex() : 0;
-                p << offerVersion;
-                bot->GetSession()->HandleAcceptTradeOpcode(p);
+                if (player->GetTradeData())
+                {
+                    BotTransfer::Queue(bot, [partner = player->GetGUID(), version = player->GetTradeData()->GetServerStateIndex(),
+                        own = bot->GetTradeData()->GetServerStateIndex()](Player* current, PlayerbotAI*)
+                    {
+                        Player* other = current->GetTrader();
+                        if (!other || other->GetGUID() != partner || !other->GetTradeData() || !current->GetTradeData() ||
+                            other->GetTradeData()->GetServerStateIndex() != version ||
+                            current->GetTradeData()->GetServerStateIndex() != own)
+                            return false;
+
+                        WorldPacket packet;
+                        packet << version;
+                        current->GetSession()->HandleAcceptTradeOpcode(packet);
+                        return true;
+                    });
+                }
             }
         }
         else

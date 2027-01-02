@@ -5,6 +5,7 @@
  */
 
 #include "GuildBankAction.h"
+#include "BotTransfer.h"
 #include "AiObjectContext.h"
 #include "GuildMgr.h"
 #include "PlayerbotAI.h"
@@ -53,27 +54,24 @@ bool GuildBankAction::Execute(std::string const text, GameObject* bank)
     return result;
 }
 
-bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* /*bank*/)
+bool GuildBankAction::MoveFromCharToBank(Item* item, GameObject* bank)
 {
-    uint32 playerSlot = item->GetSlot();
-    uint32 playerBag = item->GetBagSlot();
-
-    std::ostringstream out;
-
-    Guild* guild = sGuildMgr->GetGuildById(bot->GetGuildId());
-    // guild->SwapItems(bot, 0, playerSlot, 0, INVENTORY_SLOT_BAG_0, 0);
-
-    // check source pos rights (item moved to bank)
-    if (!guild->MemberHasTabRights(bot->GetGUID(), 0, GUILD_BANK_RIGHT_DEPOSIT_ITEM))
-        out << "I can't put " << chat->FormatItem(item->GetTemplate())
-            << " to guild bank. I have no rights to put items in the first guild bank tab";
-    else
+    return BotTransfer::Queue(bot, [bankGuid = bank->GetGUID(), itemGuid = item->GetGUID(),
+        guildId = bot->GetGuildId(), bag = item->GetBagSlot(), slot = item->GetSlot()](Player* player, PlayerbotAI* ai)
     {
-        out << chat->FormatItem(item->GetTemplate()) << " put to guild bank";
-        guild->SwapItemsWithInventory(bot, false, 0, 255, playerBag, playerSlot, 0);
-    }
+        Guild* guild = sGuildMgr->GetGuildById(guildId);
+        Item* source = player->GetItemByPos(bag, slot);
+        if (!guild || player->GetGuildId() != guildId || !source || source->GetGUID() != itemGuid ||
+            !player->GetGameObjectIfCanInteractWith(bankGuid, GAMEOBJECT_TYPE_GUILD_BANK))
+            return false;
 
-    botAI->TellMaster(out);
+        if (!guild->MemberHasTabRights(player->GetGUID(), 0, GUILD_BANK_RIGHT_DEPOSIT_ITEM))
+        {
+            ai->TellError("I cannot deposit items in the first guild bank tab");
+            return false;
+        }
 
-    return true;
+        guild->SwapItemsWithInventory(player, false, 0, 255, bag, slot, 0);
+        return true;
+    });
 }
